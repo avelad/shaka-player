@@ -1,3 +1,5 @@
+// cspell:disable
+/* eslint-disable */
 // Experiment: diagnose Opera + Widevine through OperaDriver on CI.
 // Not for merging.
 const {spawn, execFileSync} = require('child_process');
