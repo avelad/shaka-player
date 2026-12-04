@@ -146,19 +146,7 @@ jobs:
           name: player-build
           path: dist/
 
-      # Experiment: diagnose Opera + Widevine through OperaDriver.
-      - name: Probe Opera
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          npm ci
-          mkdir -p ~/.webdriver-installer-cache
-          node -e "require('webdriver-installer').installWebDrivers(require('path').join(require('os').homedir(), '.webdriver-installer-cache'), true)"
-          node build/ci-opera-probe.js
-
       - name: Test Player
-        # Experiment: run the tests even if the probe failed.
-        if: ${{ !cancelled() }}
         timeout-minutes: 25
         shell: bash
         run: |
