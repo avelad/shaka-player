@@ -3,6 +3,7 @@
 // Experiment: diagnose Opera + Widevine through OperaDriver on CI.
 // Not for merging.
 const {spawn, execFileSync} = require('child_process');
+const {pathToFileURL} = require('url');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -50,7 +51,72 @@ async function wd(port, method, url, body) {
   return response.json();
 }
 
+const WARMUP_PAGE = `<!DOCTYPE html><script>
+function request() {
+  navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+    initDataTypes: ['cenc'],
+    videoCapabilities: [{contentType: 'video/mp4; codecs="avc1.42E01E"'}],
+  }]).catch(() => setTimeout(request, 1000));
+}
+request();
+</script>`;
+
+function findPids(text) {
+  try {
+    if (os.platform() == 'win32') {
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:P) } | ForEach-Object { $_.ProcessId }'],
+      {env: {...process.env, P: text}});
+      return out.toString().split(/\s+/).filter(Boolean).map(Number);
+    }
+    return execFileSync('pgrep', ['-f', '--', text]).toString().split(/\s+/).filter(Boolean).map(Number);
+  } catch (e) {
+    return [];
+  }
+}
+
+// Same as the launcher: run Opera directly until the CDM is in the profile.
+async function warmUp(profile) {
+  log(`=== warm-up: profile ${profile}`);
+  const page = path.join(profile, 'karma-widevine.html');
+  fs.writeFileSync(page, WARMUP_PAGE);
+  const opera = spawn(BINARY, ['--user-data-dir=' + profile, '--no-first-run',
+    '--no-default-browser-check', pathToFileURL(page).href], {stdio: 'inherit'});
+  opera.on('exit', (code, signal) => log('warm-up Opera exited', code, signal));
+  const deadline = Date.now() + 120000;
+  const hasCdm = () => {
+    try {
+      const dir = path.join(profile, 'WidevineCdm');
+      return fs.readdirSync(dir).some((v) =>
+        fs.existsSync(path.join(dir, v, 'manifest.json')));
+    } catch (e) {
+      return false;
+    }
+  };
+  while (Date.now() < deadline && !hasCdm()) {
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  log('warm-up WidevineCdm:', listDir(path.join(profile, 'WidevineCdm')));
+  let signal = 'SIGTERM';
+  for (let i = 0; i < 15; i++) {
+    const pids = findPids(profile);
+    log(`warm-up processes (${signal}):`, pids.join(' ') || 'none');
+    if (!pids.length) {
+      break;
+    }
+    for (const pid of pids) {
+      try {
+        process.kill(pid, signal);
+      } catch (e) {}
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+    signal = 'SIGKILL';
+  }
+  fs.rmSync(page, {force: true});
+}
+
 async function session(name, profile, seconds) {
+  let ok = false;
   log(`=== ${name}: profile ${profile}`);
   log('WidevineCdm before:', listDir(path.join(profile, 'WidevineCdm')));
   const port = 9515 + Math.floor(Math.random() * 400);
@@ -86,6 +152,7 @@ async function session(name, profile, seconds) {
           {script: EME, args: []});
       log(`EME after ${i}s:`, JSON.stringify(result.value));
       if (result.value == 'SUPPORTED') {
+        ok = true;
         break;
       }
       await new Promise((r) => setTimeout(r, 5000));
@@ -101,16 +168,20 @@ async function session(name, profile, seconds) {
   } catch (e) {
     log('error:', e);
   } finally {
+    log(`=== ${name}:`, ok ? 'PASS' : 'FAIL');
     server.close();
     driver.kill();
     await new Promise((r) => setTimeout(r, 2000));
     log('WidevineCdm after:', listDir(path.join(profile, 'WidevineCdm')));
     try {
-      const lines = fs.readFileSync(logPath, 'utf8').split('\n')
-          .filter((l) => /SEVERE|WARNING|ERROR|Launching|DevTools/i.test(l));
-      log('driver log (filtered):\n' + lines.slice(0, 40).join('\n'));
+      const lines = fs.readFileSync(logPath, 'utf8').split('\n');
+      const keep = ok ?
+          lines.filter((l) => /SEVERE|WARNING|ERROR/.test(l)).slice(0, 20) :
+          lines.filter((l) => !/DEBUG|DevTools WebSocket Event/.test(l)).slice(-60);
+      log('driver log:\n' + keep.map((l) => l.slice(0, 300)).join('\n'));
     } catch (e) {}
   }
+  return ok;
 }
 
 (async () => {
@@ -124,20 +195,31 @@ async function session(name, profile, seconds) {
       BINARY && BINARY.startsWith('/snap/') ?
         path.join(os.homedir(), 'snap', 'opera', 'common') : os.tmpdir(),
       'probe-'));
-  const first = path.join(base, 'first');
-  const second = path.join(base, 'second');
-  const third = path.join(base, 'third');
-  fs.mkdirSync(first);
-  await session('first-empty-profile', first, 60);
+  const results = {};
+  const launcher = path.join(base, 'launcher');
+  const empty = path.join(base, 'empty');
+  const seeded = path.join(base, 'seeded');
 
-  fs.mkdirSync(second);
-  if (fs.existsSync(path.join(first, 'WidevineCdm'))) {
-    fs.cpSync(path.join(first, 'WidevineCdm'),
-        path.join(second, 'WidevineCdm'), {recursive: true});
+  // 1. What the launcher does: warm up, then a driver session on that profile.
+  fs.mkdirSync(launcher);
+  await warmUp(launcher);
+  results['launcher-like'] = await session('launcher-like', launcher, 10);
+
+  // 2. A driver session on an empty profile.
+  fs.mkdirSync(empty);
+  results['empty-profile'] = await session('empty-profile', empty, 60);
+
+  // 3. A driver session on a profile seeded with a downloaded CDM.
+  fs.mkdirSync(seeded);
+  const cdm = [launcher, empty].map((p) => path.join(p, 'WidevineCdm'))
+      .find((p) => fs.existsSync(p));
+  if (cdm) {
+    fs.cpSync(cdm, path.join(seeded, 'WidevineCdm'), {recursive: true});
   }
-  await session('second-seeded-profile', second, 30);
+  results['seeded-profile'] = await session('seeded-profile', seeded, 10);
 
-  // Same as the first one, but the very first launch is now done.
-  fs.mkdirSync(third);
-  await session('third-empty-profile', third, 30);
+  log('RESULTS:', JSON.stringify(results));
+  if (Object.values(results).some((ok) => !ok)) {
+    process.exitCode = 1;
+  }
 })();

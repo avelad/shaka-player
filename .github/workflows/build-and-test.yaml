@@ -149,14 +149,16 @@ jobs:
       # Experiment: diagnose Opera + Widevine through OperaDriver.
       - name: Probe Opera
         timeout-minutes: 10
-        continue-on-error: true
         shell: bash
         run: |
           npm ci
+          mkdir -p ~/.webdriver-installer-cache
           node -e "require('webdriver-installer').installWebDrivers(require('path').join(require('os').homedir(), '.webdriver-installer-cache'), true)"
           node build/ci-opera-probe.js
 
       - name: Test Player
+        # Experiment: run the tests even if the probe failed.
+        if: ${{ !cancelled() }}
         timeout-minutes: 25
         shell: bash
         run: |
@@ -165,7 +167,7 @@ jobs:
           python3 build/test.py \
             --no-build \
             --browsers "$browser" \
-            --reporters spec --spec-hide-passed \
+            --reporters spec \
             --log-level info \
             ${{ matrix.extra_flags }}
 
