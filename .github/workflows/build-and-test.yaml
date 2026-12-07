@@ -132,7 +132,8 @@ jobs:
         if: matrix.os == 'macos-latest' && matrix.browser == 'Edge'
         run: brew install --cask microsoft-edge
       - name: 'Install Opera on Mac'
-        timeout-minutes: 5
+        # brew update can take several minutes on its own.
+        timeout-minutes: 10
         if: startsWith(matrix.os, 'macos') && matrix.browser == 'Opera'
         # The runner image disables Homebrew's auto-update, so without this,
         # brew installs the Opera version from when the image was built, which
