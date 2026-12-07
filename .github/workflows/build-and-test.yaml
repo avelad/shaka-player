@@ -155,6 +155,10 @@ jobs:
         shell: bash
         run: |
           npm ci
+          # Use opera.js from shaka-project/webdriver-installer#80, and mark
+          # node_modules as fresh so build/test.py doesn't run npm ci again.
+          curl -fsSL https://raw.githubusercontent.com/avelad/webdriver-installer/opera-driver-matching/opera.js -o node_modules/webdriver-installer/opera.js
+          touch node_modules/.last_update
           mkdir -p ~/.webdriver-installer-cache "$RUNNER_TEMP/debug"
           node -e "require('webdriver-installer').installWebDrivers(require('path').join(require('os').homedir(), '.webdriver-installer-cache'), true)"
           cd ~/.webdriver-installer-cache
