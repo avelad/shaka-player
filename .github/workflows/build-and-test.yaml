@@ -53,49 +53,8 @@ jobs:
     strategy:
       matrix:
         include:
-          # Run Linux browsers with xvfb, so they're in a headless X session.
-          # Additionally, generate a code coverage report from Linux Chrome.
-          # It should be the uncompiled build, or else we won't execute any
-          # coverage instrumentation on full-stack player integration tests.
-          - os: ubuntu-latest
-            browser: Chrome
-            extra_flags: "--use-xvfb --running_in_vm"
-          - os: ubuntu-latest
-            browser: Firefox
-            extra_flags: "--use-xvfb --running_in_vm"
-          - os: ubuntu-latest
-            browser: Edge
-            extra_flags: "--use-xvfb --running_in_vm"
-          - os: ubuntu-latest
-            browser: Opera
-            extra_flags: "--use-xvfb --running_in_vm"
-
+          # Experiment: only Opera on macOS, to find why it never starts.
           - os: macos-latest
-            browser: Chrome
-            extra_flags: "--running_in_vm"
-          - os: macos-latest
-            browser: Edge
-            extra_flags: "--running_in_vm"
-          - os: macos-latest
-            browser: Opera
-            extra_flags: "--running_in_vm"
-          - os: macos-latest
-            browser: Firefox
-            extra_flags: "--running_in_vm"
-          - os: macos-latest
-            browser: Safari
-            extra_flags: "--running_in_vm"
-
-          - os: windows-latest
-            browser: Chrome
-            extra_flags: "--running_in_vm"
-          - os: windows-latest
-            browser: Firefox
-            extra_flags: "--running_in_vm"
-          - os: windows-latest
-            browser: Edge
-            extra_flags: "--html-coverage-report --uncompiled --running_in_vm"
-          - os: windows-latest
             browser: Opera
             extra_flags: "--running_in_vm"
 
@@ -181,17 +140,55 @@ jobs:
           name: player-build
           path: dist/
 
+      # Experiment: log everything operadriver does, and Opera's output.
+      - name: Wrap OperaDriver
+        shell: bash
+        run: |
+          npm ci
+          mkdir -p ~/.webdriver-installer-cache "$RUNNER_TEMP/debug"
+          node -e "require('webdriver-installer').installWebDrivers(require('path').join(require('os').homedir(), '.webdriver-installer-cache'), true)"
+          cd ~/.webdriver-installer-cache
+          mv operadriver operadriver.real
+          cat > operadriver <<'SCRIPT'
+          #!/bin/bash
+          REAL="$HOME/.webdriver-installer-cache/operadriver.real"
+          if [ "$1" = "--version" ]; then exec "$REAL" "$@"; fi
+          exec "$REAL" "$@" --verbose --enable-chrome-logs --log-path="$RUNNER_TEMP/debug/operadriver-$$.log"
+          SCRIPT
+          chmod +x operadriver
+          ./operadriver --version
+          xattr -l /Applications/Opera.app || true
+          spctl --assess --verbose /Applications/Opera.app || true
+
       - name: Test Player
         timeout-minutes: 25
         shell: bash
         run: |
           browser=${{ matrix.browser }}
 
+          # Experiment: watch the screen and Opera's processes.
+          (
+            for i in $(seq -w 1 60); do
+              screencapture -x "$RUNNER_TEMP/debug/screen-$i.png" || true
+              ps -axo pid,ppid,etime,command | grep -i '[o]pera' | cut -c1-400 > "$RUNNER_TEMP/debug/ps-$i.txt" || true
+              sleep 10
+            done
+          ) &
+
           python3 build/test.py \
             --no-build \
             --browsers "$browser" \
             --reporters spec --spec-hide-passed \
+            --log-level debug \
             ${{ matrix.extra_flags }}
+
+      - name: Upload debug logs
+        uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: opera-macos-debug
+          path: ${{ runner.temp }}/debug
+          if-no-files-found: warn
 
       - name: Find coverage reports
         id: coverage
