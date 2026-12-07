@@ -134,7 +134,13 @@ jobs:
       - name: 'Install Opera on Mac'
         timeout-minutes: 5
         if: startsWith(matrix.os, 'macos') && matrix.browser == 'Opera'
-        run: brew install --cask opera
+        # The runner image disables Homebrew's auto-update, so without this,
+        # brew installs the Opera version from when the image was built, which
+        # the latest OperaDriver refuses to run.
+        run: |
+          brew update
+          brew install --cask opera
+          /Applications/Opera.app/Contents/MacOS/Opera --version || true
 
       # Some CI images (self-hosted or otherwise) don't have the minimum Java
       # version necessary for the compiler (Java 21).
