@@ -57,6 +57,10 @@ jobs:
           - os: macos-latest
             browser: Opera
             extra_flags: "--running_in_vm"
+          # Experiment: also on an Intel (x64) Mac.
+          - os: macos-26-intel
+            browser: Opera
+            extra_flags: "--running_in_vm"
 
       # Disable fail-fast so that one matrix-job failing doesn't make the other
       # ones end early.
@@ -129,7 +133,7 @@ jobs:
         run: brew install --cask microsoft-edge
       - name: 'Install Opera on Mac'
         timeout-minutes: 5
-        if: matrix.os == 'macos-latest' && matrix.browser == 'Opera'
+        if: startsWith(matrix.os, 'macos') && matrix.browser == 'Opera'
         run: brew install --cask opera
 
       # Some CI images (self-hosted or otherwise) don't have the minimum Java
@@ -186,7 +190,7 @@ jobs:
         uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: opera-macos-debug
+          name: opera-debug-${{ matrix.os }}
           path: ${{ runner.temp }}/debug
           if-no-files-found: warn
 
